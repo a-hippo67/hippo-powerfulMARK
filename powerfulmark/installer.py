@@ -29,7 +29,8 @@ class InstallError(Exception):
 
 
 def repo_zip_url(owner: str = OWNER, repo: str = REPO, branch: str = BRANCH) -> str:
-    return f"https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.zip"
+    # github.com/archive 的 CONNECT 隧道常被代理掐断；codeload 是同一仓库的官方 zip 端点
+    return f"https://codeload.github.com/{owner}/{repo}/zip/refs/heads/{branch}"
 
 
 def plan_download(target: str, from_url: bool) -> tuple[str, str, str]:
@@ -54,17 +55,32 @@ def plan_download(target: str, from_url: bool) -> tuple[str, str, str]:
 
 
 def download(url: str, dest: Path) -> None:
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp, open(dest, "wb") as f:
-            shutil.copyfileobj(resp, f)
-    except urllib.error.HTTPError as exc:
-        hint = "（仓库或文件不存在，先确认已创建 hippo-powerfulMARK2）" if exc.code == 404 else ""
-        raise InstallError(f"下载失败 HTTP {exc.code}：{url} {hint}") from exc
-    except Exception as exc:
-        raise InstallError(f"下载失败：{url} -> {exc}") from exc
-    if dest.stat().st_size == 0:
-        raise InstallError(f"下载得到空文件：{url}")
+    candidates = [url]
+    m = re.match(
+        r"^https?://codeload\.github\.com/([^/]+)/([^/]+)/zip/refs/heads/([^/?]+)", url, re.I
+    )
+    if m:
+        owner, repo, branch = m.groups()
+        candidates.append(f"https://api.github.com/repos/{owner}/{repo}/zipball/{branch}")
+
+    last: Exception | None = None
+    for candidate in candidates:
+        try:
+            req = urllib.request.Request(candidate, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=60) as resp, open(dest, "wb") as f:
+                shutil.copyfileobj(resp, f)
+            if dest.stat().st_size == 0:
+                raise InstallError(f"下载得到空文件：{candidate}")
+            return
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise InstallError(
+                    f"下载失败 HTTP 404：{candidate}（仓库或扩展目录不存在）"
+                ) from exc
+            last = exc
+        except Exception as exc:
+            last = exc
+    raise InstallError(f"下载失败：{url} -> {last}")
 
 
 def _safe_parts(name: str) -> list[str] | None:
@@ -116,6 +132,31 @@ def extract(zip_path: Path, prefix: str, target: Path) -> list[str]:
     return written
 
 
+def _resolve_prefix(archive: Path, prefix: str, name: str) -> str:
+    """codeload 下载的 zip 外面会套一层 <repo>-<branch>/，把它算进前缀。"""
+    with zipfile.ZipFile(archive) as zf:
+        names = [i.filename.replace("\\", "/") for i in zf.infolist() if not i.is_dir()]
+    if not names:
+        return prefix
+    tops = {n.split("/")[0] for n in names}
+    wrapper = ""
+    if len(tops) == 1 and all("/" in n for n in names):
+        top = next(iter(tops))
+        if re.search(r"-(?:main|master)$", top):
+            wrapper = top + "/"
+
+    if prefix:
+        if any(n.startswith(wrapper + prefix) for n in names):
+            return wrapper + prefix
+        nested = [n for n in names
+                  if n.startswith(wrapper) and n[len(wrapper):].startswith(prefix)]
+        return wrapper + prefix if nested else prefix
+
+    if any(n.startswith(wrapper + name + "/") for n in names):
+        return wrapper + name + "/"
+    return wrapper if wrapper else ""
+
+
 def install(target: str, ext_dir: str | Path, from_url: bool = False,
             force: bool = False, fetch=download, name: str | None = None) -> tuple[Path, list[str]]:
     zip_url, prefix, inferred = plan_download(target, from_url)
@@ -131,12 +172,7 @@ def install(target: str, ext_dir: str | Path, from_url: bool = False,
     try:
         archive = tmp / "extension.zip"
         fetch(zip_url, archive)
-        # zip 直链没有 tree 路径可推断；若包内有同名目录，剥掉它，避免套两层
-        if not prefix:
-            with zipfile.ZipFile(archive) as zf:
-                if any(i.filename.replace("\\", "/").startswith(name + "/")
-                       for i in zf.infolist()):
-                    prefix = name + "/"
+        prefix = _resolve_prefix(archive, prefix, name)
         stage = tmp / "stage"
         stage.mkdir()
         files = extract(archive, prefix, stage)

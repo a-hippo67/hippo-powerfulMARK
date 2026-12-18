@@ -140,7 +140,7 @@ class InstallerTest(unittest.TestCase):
         self.assertTrue((dest / "tool.py").is_file())
         self.assertIn("readme.txt", files)
         self.assertEqual(len(files), 2)
-        self.assertIn("hippo-powerfulMARK2/archive/refs/heads/main.zip", calls[0])
+        self.assertIn("codeload.github.com/a-hippo67/hippo-powerfulMARK2/zip/refs/heads/main", calls[0])
         self.assertEqual(ToolRegistry(self.ext).installed(), ["markdown_viewer"])
 
     def test_installfrom_zip_nested_folder(self):
@@ -152,6 +152,15 @@ class InstallerTest(unittest.TestCase):
         self.assertTrue((dest / "tool.py").is_file())
         self.assertFalse((dest / "markdown_viewer").exists())
         self.assertEqual(ToolRegistry(self.ext).installed(), ["markdown_viewer"])
+
+    def test_codeload_wrapper(self):
+        data = self.make_zip({
+            "hippo-powerfulMARK2-main/.gitignore": "__pycache__/",
+            "hippo-powerfulMARK2-main/markdown_viewer/tool.py": "def render(c,a): return 'ok'",
+            "hippo-powerfulMARK2-main/cpp_highlighter/tool.py": "def render(c,a): return 'ok'",
+        })
+        dest, _ = installer.install("markdown_viewer", self.ext, fetch=lambda u, d: d.write_bytes(data))
+        self.assertTrue((dest / "tool.py").is_file())
 
     def test_install_refuses_existing(self):
         data = self.make_zip({"x/tool.py": "pass"})
@@ -165,7 +174,7 @@ class InstallerTest(unittest.TestCase):
         zip_url, prefix, name = installer.plan_download(url, True)
         self.assertEqual(name, "picture_viewer_base64")
         self.assertEqual(prefix, "picture_viewer_base64/")
-        self.assertTrue(zip_url.endswith("/archive/refs/heads/main.zip"))
+        self.assertTrue(zip_url.endswith("/zip/refs/heads/main"))
 
     def test_zip_slip_rejected(self):
         data = self.make_zip({"markdown_viewer/../../evil.py": "bad"})
@@ -209,6 +218,7 @@ class ExtensionDemoTest(unittest.TestCase):
         src = ("````markdown_viewer\n"
                "```cpp_highlighter\n"
                "#include<iostream>\n"
+               "// note\n"
                "```\n"
                "这里不闭合 markdown_viewer\n"
                "````")
